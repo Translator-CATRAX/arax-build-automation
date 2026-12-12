@@ -476,6 +476,7 @@ RTX needs its own environment; autobuild's `.venv` doesn't have RTX's dependenci
 - [ ] Record the commit you're testing (`git rev-parse HEAD`) in the rollout issue.
 - [ ] Run the suite: `cd code/ARAX/test && pytest -v`.
 - [ ] Run the ARAX server: `cd code/UI/OpenAPI/python-flask-server && python -m openapi_server` (port 5000 by default). Run all four example queries (UI → Examples) and inspect both the results **and** the TRAPI message logs.
+- [ ] Run the MVP acceptance suite against it with the [Test Harness](https://github.com/TranslatorSRI/TestHarness): `test-harness --env ci --local --target_url http://localhost:5000/api/arax/v2.0 --target infores:arax download mvp_tests`, and compare the pass rate with CI's.
 - [ ] Smoke-check that the new Tier0 is what's loaded: pick a Tier0-only CURIE (or a version-stamped node) that the previous release didn't have, confirm it resolves, and look at the Synonyms tab in the UI.
 
 ### 5d. Test on arax.ncats.io/test

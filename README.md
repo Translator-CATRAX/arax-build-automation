@@ -235,7 +235,6 @@ For example, if `curie_ngd` runs out of memory, run `./autobuild --build -c12`. 
 | Tool | Use it to |
 |---|---|
 | `tools/stage_artifacts.py` | Stage files that aren't part of the pipeline's release, such as xDTD |
-| `tools/run_test_suite.py` | Run a Translator test suite against ARAX |
 | `workflow/scripts/curie_pmids/mirror_pubmed.py --check` | Compare the PubMed mirror with NCBI without changing anything |
 | `workflow/scripts/report/artifact_stats.py` | Write counts for a build that has none, so the next report can compare against it |
 
@@ -252,31 +251,16 @@ python tools/stage_artifacts.py --tier0 YYYYMMDD FILE --targets cicd itrb_sftp  
 
 Add `-y` to skip the prompt.
 
-### `run_test_suite.py`
+### Translator test suites (MVP acceptance tests)
 
-Tests real query behavior, which the pytests don't. It starts ARAX locally with this build's databases, runs the suite, grades the results and stops the server.
-
-Before running it:
-
-- Check out an RTX branch whose `config_dbs.json` uses this build. It stops if that file points at another release.
-- Keep local copies of every database under `{output_root}`, including xDTD and COHD.
+autobuild doesn't run these. Use the official [Test Harness](https://github.com/TranslatorSRI/TestHarness), the same grader the Translator dashboards use, pointed straight at an ARAX:
 
 ```bash
-python tools/run_test_suite.py --tier0 YYYYMMDD                                       # default: sprint_6_tests.json
-python tools/run_test_suite.py --tier0 YYYYMMDD --suite semantic_smoke_test_suite_CI.json
-python tools/run_test_suite.py --url https://arax.ci.transltr.io/api/arax/v1.4        # a running ARAX, as a baseline
+test-harness --env ci --local --target_url https://cicd.rtx.ai/PR/api/arax/v2.0 --target infores:arax \
+    --output_dir RESULTS_DIR download mvp_tests
 ```
 
-| Option | What it does |
-|---|---|
-| `--rtx PATH` | Uses another RTX checkout |
-| `--tests-dir PATH` | Sets the Tests checkout location (default: next to RTX; cloned if missing) |
-| `--no-pull` | Doesn't update the Tests checkout |
-| `--port N` | Sets the local ARAX port (default: 5001) |
-| `--maturity VALUE` | Sets ARAX's maturity (default: `staging`) |
-| `--keep-server` | Leaves ARAX running afterward |
-
-Results go to `{output_root}/YYYYMMDD/test_suites/<suite>-<time>/`: `summary.md`, `results.csv` and `results.json`. A `--url` run without `--tier0` writes to `{output_root}/test_suites/`.
+`download` fetches the suite from [NCATSTranslator/Tests](https://github.com/NCATSTranslator/Tests) on every run. `--local` keeps the results in `--output_dir` instead of posting them to the Information Radiator and Slack. Install it from its README.
 
 ### `mirror_pubmed.py --check`
 
@@ -309,5 +293,5 @@ python workflow/scripts/report/artifact_stats.py --output builds/YYYYMMDD/artifa
 - `workflow/Snakefile`, `workflow/rules/`: the build and tests
 - `workflow/scripts/`: the scripts the rules run
 - `tests/`: pytest checks run against the finished artifacts
-- `tools/`: the command's code and standalone scripts (staging by hand, running Translator test suites); `tools/tests/` tests the command itself
+- `tools/`: the command's code and standalone scripts (staging by hand); `tools/tests/` tests the command itself
 - `builds/`: one record per build
