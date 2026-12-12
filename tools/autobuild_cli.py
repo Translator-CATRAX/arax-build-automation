@@ -18,6 +18,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -432,6 +433,9 @@ def public_location(target: dict, release: str) -> str:
     if target.get("sftp"):
         host = target["host"].rsplit("@", 1)[-1]
         return f"{host}:{target.get('databases', 'databases').rstrip('/')}/{release}"
+    if target.get("s3"):
+        prefix = target.get("prefix", "current_release").strip("/")
+        return f"https://{target['bucket']}.s3.amazonaws.com/{prefix}/{release}/artifacts/"
     return f"{target['root'].rstrip('/')}/{release}"
 
 
@@ -506,7 +510,11 @@ def check_access(target: dict) -> bool:
         command = ["sftp", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-b", "-", target["host"]]
         result = subprocess.run(command, input="ls\n", text=True, capture_output=True, check=False)
     else:
-        command = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", target["host"], "true"]
+        remote = "true"
+        if target.get("s3"):
+            remote = (f"{target.get('aws', 'aws')} s3api head-bucket "
+                      f"--bucket {shlex.quote(target['bucket'])}")
+        command = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", target["host"], remote]
         result = subprocess.run(command, text=True, capture_output=True, check=False)
     print(("can log in to " + target["host"]) if result.returncode == 0
           else f"CAN'T log in to {target['host']}: {result.stderr.strip()}")

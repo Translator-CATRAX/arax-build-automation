@@ -28,7 +28,8 @@ arax_db_root: /translator/data/orangeboard/databases
 
 # Where `autobuild --stage` puts the tested artifacts, in {root}/tier0-YYYYMMDD/:
 # the ARAX database server that ARAX_database_manager.py downloads from, the
-# hosts that keep their own copies, and the ITRB SFTP drop (sftp: true, below).
+# hosts that keep their own copies, the public S3 bucket (s3: true) and the ITRB
+# SFTP drop (sftp: true, below). Targets are staged in the order listed.
 # Files are uploaded to a hidden directory and moved into place once their md5s
 # check out; on the ssh targets their .md5 files then go to
 # {root}/tier0-YYYYMMDD/md5_sums/. Existing files are never overwritten and
@@ -56,13 +57,19 @@ staging:
       dir_mode: "777"
       # The rtx2 container mounts /translator/data at the same path and runs ARAX as rt.
       read_check: sudo -n docker exec rtx2 sudo -u rt
-    kg2webhost:
-      # Public download folder (e.g. for Shepherd): nginx serves root, so a release
-      # is at https://kg2webhost.rtx.ai/tier0-YYYYMMDD/<file>. Public: only
-      # redistributable files belong here (never DrugBank).
-      host: ubuntu@kg2webhost.rtx.ai
-      root: /var/www/kg2webhost
-      dir_mode: "775"
+    s3_public:
+      # Public download bucket (e.g. for Shepherd), browsable at
+      # https://arax-files-public.s3.amazonaws.com/index.html. A release goes to
+      # {prefix}/tier0-YYYYMMDD/artifacts/ and its .md5 files to .../artifacts/md5_sums/.
+      # Written with the AWS CLI on arax.ncats.io (fast, same region), from the copy
+      # the arax_ncats target staged there, so it must come after arax_ncats.
+      # Public: only redistributable files belong here (never DrugBank).
+      s3: true
+      host: arax
+      aws: ~/.local/bin/aws
+      source_root: /translator/data/orangeboard/databases
+      bucket: arax-files-public
+      prefix: current_release
     itrb_sftp:
       # The ITRB SFTP drop (S3 behind it, no shell). ITRB takes releases from
       # here once the build's RTX PR is merged into master. Artifacts go to

@@ -114,7 +114,8 @@ Ask for everything before your first rollout. Each one blocks a different step.
 | `ubuntu@cicd.rtx.ai`, with passwordless sudo | autobuild staging; CI | Oregon State team |
 | `USERNAME@arax.ncats.io` (bastion and endpoint), with passwordless `sudo docker` | autobuild staging; endpoint rollout | ITRB, via `#devops-teamexpanderagent` |
 | `team-expander-USERNAME@sftp.transltr.io` | autobuild staging; xDTD upload | ITRB, via `#devops-teamexpanderagent` |
-| `ubuntu@kg2webhost.rtx.ai` | autobuild staging (public download folder); DrugBank download (only contacted when `drugbank_version` is unpinned or the pinned file isn't local) | Oregon State team |
+| AWS CLI on arax.ncats.io (`~/.local/bin/aws`) with write access to `s3://arax-files-public` | autobuild staging (public download bucket) | Oregon State team |
+| `ubuntu@kg2webhost.rtx.ai` | DrugBank download (only contacted when `drugbank_version` is unpinned or the pinned file isn't local) | Oregon State team |
 | `ubuntu@arax.rtx.ai` | listed in the earlier procedure; not used by autobuild | Oregon State team |
 | write access to `RTXteam/RTX` | the PR, Phase 4 changes, merging | RTX team |
 | push access to `Translator-CATRAX/arax-build-automation` | autobuild's build record | repo owners |
@@ -315,7 +316,7 @@ If it fails, read the failed step's log, fix the cause and rerun the same comman
 When it finishes:
 
 - the five artifacts are built and tested in `/data/arax_databases/YYYYMMDD/`
-- they're staged and verified in `tier0-YYYYMMDD/` on `arax-databases.rtx.ai`, `cicd.rtx.ai`, `arax.ncats.io`, `kg2webhost.rtx.ai` and `sftp.transltr.io`, with their md5 files (in `tier0-YYYYMMDD/md5_sums/` on the SSH servers, `md5_sums/tier0-YYYYMMDD/` on SFTP)
+- they're staged and verified in `tier0-YYYYMMDD/` on `arax-databases.rtx.ai`, `cicd.rtx.ai`, `arax.ncats.io` and `sftp.transltr.io`, and in the public bucket at `s3://arax-files-public/current_release/tier0-YYYYMMDD/artifacts/`, with their md5 files (in `tier0-YYYYMMDD/md5_sums/` on the SSH servers, `md5_sums/tier0-YYYYMMDD/` on SFTP, `artifacts/md5_sums/` in S3)
 - PR "Update config_dbs.json for Tier0 build YYYYMMDD" is open on RTXteam/RTX from `autobuild/tier0-YYYYMMDD`, with the diff and the build report in its description
 - the build record is committed to `builds/YYYYMMDD/` in arax-build-automation
 
@@ -702,7 +703,8 @@ One per artifact, in `md5sum` format (hash, two spaces, bare filename), so `md5s
 | cicd.rtx.ai | `ubuntu` | `/mnt/data/orangeboard/databases/tier0-YYYYMMDD/` | the CI host, with its own copy. The parent is root-owned, so autobuild creates and renames the release directory with `sudo -n`. Mode `777`. |
 | arax.ncats.io | your own, via alias `arax` | `/translator/data/orangeboard/databases/tier0-YYYYMMDD/` | the ARAX host (dev, test and production endpoints). ARAX runs in Docker as `rt`; containers mount `/translator/data` at the same path. Mode `777`. Bastion and IP allowlist. |
 | sftp.transltr.io | `team-expander-USERNAME` | `databases/tier0-YYYYMMDD/`, `md5_sums/tier0-YYYYMMDD/` (under `/transltr-063208468694-sftp/team-expander`) | the ITRB drop. ITRB builds the transltr.io (CI, test, production) images from it after the PR is merged (the mechanism is ITRB's; see [7b](#7b-check-the-itrb-ci-deployment)). SFTP only with S3 behind it: no shell, no md5sum, no rename, no resumed uploads. |
-| kg2webhost.rtx.ai | `ubuntu` | `/var/www/kg2webhost/tier0-YYYYMMDD/` | public download folder (e.g. for Shepherd): nginx serves it at `https://kg2webhost.rtx.ai/tier0-YYYYMMDD/<file>`, with no login and no directory listing. Mode `775`. Also the DrugBank source, at `/home/ubuntu/drugbank.xml`, outside the served folder: DrugBank isn't redistributable, so it's never staged or committed. |
+| S3 bucket `arax-files-public` (us-east-1) | AWS CLI on arax.ncats.io | `current_release/tier0-YYYYMMDD/artifacts/`, `.../artifacts/md5_sums/` | public download bucket (e.g. for Shepherd), browsable at `https://arax-files-public.s3.amazonaws.com/index.html`, files at `https://arax-files-public.s3.amazonaws.com/current_release/tier0-YYYYMMDD/artifacts/<file>`. Written from arax.ncats.io's staged copy, so `arax_ncats` must be staged first. Older releases are moved by hand to `archive/tier0/tier0-YYYYMMDD/artifacts/`. Only redistributable files: never DrugBank. |
+| kg2webhost.rtx.ai | `ubuntu` | none (no longer a staging target since 2026-12-11) | the DrugBank source, at `/home/ubuntu/drugbank.xml`. DrugBank isn't redistributable, so it's never staged or committed. |
 
 ---
 
@@ -734,7 +736,7 @@ Shared settings are in `config/config.yaml`. Everything machine- and person-spec
 |---|---|
 | `staging.targets.<name>` | one block per target; the name becomes `staged/<name>.json` and `logs/staged_<name>.log` |
 
-SSH targets (`arax_databases`, `cicd`, `arax_ncats`, `kg2webhost`):
+SSH targets (`arax_databases`, `cicd`, `arax_ncats`):
 
 | Key | Meaning | Default |
 |---|---|---|
@@ -752,6 +754,17 @@ SFTP targets (`itrb_sftp`):
 | `host` | SFTP destination: **your own** team-expander login | required |
 | `databases` | directory for releases' artifacts | `databases` |
 | `md5_sums` | directory for releases' md5 files | `md5_sums` |
+
+S3 targets (`s3_public`): written with the AWS CLI over SSH on a host that already holds the release, from `{source_root}/tier0-YYYYMMDD/`. List it after that host's SSH target. Files already in the bucket at the same size are skipped; a different size stops the target; nothing is overwritten.
+
+| Key | Meaning | Default |
+|---|---|---|
+| `s3` | `true` marks an S3 target | `false` |
+| `host` | SSH destination or alias of the host that runs the AWS CLI | required |
+| `aws` | AWS CLI command on that host (not quoted, so `~` expands there) | `aws` |
+| `source_root` | directory on that host holding the staged releases | required |
+| `bucket` | bucket name | required |
+| `prefix` | key prefix for releases | `current_release` |
 
 `arax_databases` is required: the PR step reads its `host` and `root` to check the files are there.
 

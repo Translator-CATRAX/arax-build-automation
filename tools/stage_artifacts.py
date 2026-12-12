@@ -18,7 +18,10 @@ moved into {root}/tier0-YYYYMMDD/ and checked again; their .md5 files then go
 to {root}/tier0-YYYYMMDD/md5_sums/, so anyone with a copy can run
 `md5sum -c md5_sums/*.md5` from the release directory. On the SFTP drop the
 artifacts go to {databases}/tier0-YYYYMMDD/ and then their .md5 files to
-{md5_sums}/tier0-YYYYMMDD/, checked by size (it has no shell).
+{md5_sums}/tier0-YYYYMMDD/, checked by size (it has no shell). The S3 bucket is
+written with the AWS CLI on an ssh host that already holds the release (stage
+that host first): artifacts to {prefix}/tier0-YYYYMMDD/artifacts/, then their
+.md5 files to .../artifacts/md5_sums/, checked by size.
 
 Unlike the pipeline's stage step, the release directory may already exist:
 files already there with the right md5 (or size, on SFTP) are skipped. A file
@@ -231,6 +234,76 @@ def stage_sftp(target: dict, release: str, todo: list[tuple[Path, str]]) -> None
             raise Stop(f"{host}:{directory} is missing or has the wrong size for: {', '.join(wrong)}")
 
 
+# ------------------------------------------------------------------ S3 bucket
+
+def s3_key_prefix(target: dict, release: str) -> str:
+    """Key prefix of a release's artifacts in the bucket, e.g. current_release/tier0-YYYYMMDD/artifacts."""
+    return f"{target.get('prefix', 'current_release').strip('/')}/{release}/artifacts"
+
+
+def aws(target: dict, arguments: str) -> str:
+    """Run the AWS CLI on the target's host (the bucket is written from there, not from here)."""
+    # Not quoted, so a configured path like ~/.local/bin/aws expands on the host.
+    return ssh_stage.ssh(target["host"], f"{target.get('aws', 'aws')} {arguments}")
+
+
+def s3_sizes(target: dict, release: str) -> dict[str, int]:
+    """Size of each object under the release's prefix, keyed by its path below it
+    ('x.db', 'md5_sums/x.db.md5')."""
+    prefix = s3_key_prefix(target, release) + "/"
+    listing = aws(target, f"s3api list-objects-v2 --bucket {shlex.quote(target['bucket'])} "
+                          f"--prefix {shlex.quote(prefix)} --query 'Contents[].[Key,Size]' --output text")
+    sizes = {}
+    for line in listing.splitlines():
+        fields = line.split("\t")
+        if len(fields) == 2 and fields[0].startswith(prefix):
+            sizes[fields[0][len(prefix):]] = int(fields[1])
+    return sizes
+
+
+def s3_wanted(artifacts: list[Path], md5_dir: Path) -> list[tuple[Path, str]]:
+    """(local file, key below the release prefix): artifacts first, then their .md5 files."""
+    return ([(p, p.name) for p in artifacts]
+            + [(md5_dir / f"{p.name}.md5", f"md5_sums/{p.name}.md5") for p in artifacts])
+
+
+def plan_s3(target: dict, release: str, artifacts: list[Path], md5_dir: Path) -> list[Path]:
+    """Files not in the bucket yet. A file there at a different size stops the target."""
+    present = s3_sizes(target, release)
+    todo = []
+    for path, key in s3_wanted(artifacts, md5_dir):
+        if key not in present:
+            todo.append(path)
+        elif present[key] != path.stat().st_size:
+            raise Stop(f"s3://{target['bucket']}/{s3_key_prefix(target, release)}/{key} already exists "
+                       "at a different size; it is never overwritten")
+    return todo
+
+
+def stage_s3(target: dict, release: str, todo: list[Path], md5_dir: Path) -> None:
+    """Copy the planned files into the bucket from the host's own staged copy of the release
+    ({source_root}/{release}/, put there by that host's ssh target), then check their sizes.
+    The .md5 files go last: a release whose .md5 files are in the bucket is complete."""
+    source = f"{target['source_root'].rstrip('/')}/{release}"
+    wanted = {p: f"md5_sums/{p.name}" if p.parent == md5_dir else p.name for p in todo}
+    ordered = sorted(todo, key=lambda p: p.parent == md5_dir)
+    for path in ordered:
+        remote = f"{source}/{wanted[path]}"
+        size = ssh_stage.ssh(target["host"], f"stat -c %s {shlex.quote(remote)} 2>/dev/null || true").strip()
+        if size != str(path.stat().st_size):
+            raise Stop(f"{target['host']}:{remote} is missing or not the build's file; "
+                       "stage the release on that host first")
+    prefix = f"s3://{target['bucket']}/{s3_key_prefix(target, release)}"
+    for path in ordered:
+        print(f"    {wanted[path]} ...", flush=True)
+        aws(target, f"s3 cp --only-show-errors {shlex.quote(f'{source}/{wanted[path]}')} "
+                    f"{shlex.quote(f'{prefix}/{wanted[path]}')}")
+    present = s3_sizes(target, release)
+    wrong = [wanted[p] for p in ordered if present.get(wanted[p]) != p.stat().st_size]
+    if wrong:
+        raise Stop(f"{prefix} is missing or has the wrong size for: {', '.join(wrong)}")
+
+
 # ----------------------------------------------------------------------- main
 
 def main() -> None:
@@ -275,6 +348,8 @@ def main() -> None:
             try:
                 if target.get("sftp"):
                     plans[name] = plan_sftp(target, release, artifacts, md5_dir)
+                elif target.get("s3"):
+                    plans[name] = plan_s3(target, release, artifacts, md5_dir)
                 else:
                     plans[name] = plan_ssh(target, release, artifacts, digests, md5_dir)
             except Stop as stop:
@@ -283,7 +358,8 @@ def main() -> None:
         print()
         for name, todo in plans.items():
             files = [item[0] if isinstance(item, tuple) else item for item in todo]
-            where = targets[name]["host"]
+            where = (f"s3://{targets[name]['bucket']}" if targets[name].get("s3")
+                     else targets[name]["host"])
             if not files:
                 print(f"{name} ({where}): already staged, nothing to upload")
                 continue
@@ -309,6 +385,8 @@ def main() -> None:
             try:
                 if target.get("sftp"):
                     stage_sftp(target, release, todo)
+                elif target.get("s3"):
+                    stage_s3(target, release, todo, md5_dir)
                 else:
                     stage_ssh(target, release, todo, digests, md5_dir)
                 print(f"{name}: staged and verified")
